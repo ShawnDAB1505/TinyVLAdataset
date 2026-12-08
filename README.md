@@ -1,134 +1,198 @@
-====================================================================================================
-      HƯỚNG DẪN CÀI ĐẶT DEPENDENCIES VÀ CHẠY PIPELINE NATIVE THUẦN TÚY TRÊN UBUNTU RVIZ 
-                    (HOÀN TOÀN KHÔNG DÙNG PYBULLET - CHẠY 100% BẰNG ROS & RVIZ)
-====================================================================================================
+[README_UBUNTU_MOVEIT.md](https://github.com/user-attachments/files/36011776/README_UBUNTU_MOVEIT.md)
+# UR3e + SUSGrip Active NBV v2 + Conditional VLM + 6-DoF Tilted Manipulation (ROS 2 & MoveIt 2)
 
-Tài liệu này hướng dẫn:
-  1. DANH SÁCH FILE CẦN ĐĂNG TẢI / COPY SANG MÁY UBUNTU (Gọn nhẹ, không cần PyBullet).
-  2. Cài đặt các thư viện (Dependencies) của Pipeline.
-  3. Cách chạy Node ROS Native (`vla_rviz_native_node.py`) để toàn bộ không gian 3D, cánh tay robot,
-     vật thể, camera, và quá trình suy luận VLM hiển thị trực tiếp trên giao diện RVIZ.
-  4. Hai chế độ vận hành:
-     - CHẾ ĐỘ 1: MÔ PHỎNG NATIVE TRÊN RVIZ (Simulation Mode) - Dùng MoveIt Fake Controller.
-     - CHẾ ĐỘ 2: CHẠY SONG SONG NGOÀI ĐỜI (Real Parallel Mode) - Lấy ảnh từ camera RealSense thật, 
-       chạy pipeline VLA và chiếu trực tiếp kết quả lên RViz theo thời gian thực.
+Triển khai pipeline nhận thức chủ động đa góc nhìn (**Adaptive Two-Tier CAL-NBV v2**) kết hợp suy luận **Conditional VLM (Qwen2.5-VL 7B + KnowNo + ECoT)** và lập kế hoạch gắp nghiêng **6-DoF Tilted GraspNet** từ mô phỏng **RViz/MoveIt 2** lên robot **UR3e + SUSGrip** thực tế trên **Ubuntu 22.04 (Fresh Start)**.
 
-====================================================================================================
-PHẦN 1: DANH SÁCH CÁC FILE CẦN ĐĂNG TẢI SANG MÁY UBUNTU (FILE MANIFEST)
-====================================================================================================
+---
 
-Bạn chỉ cần nén và copy đúng các file sau sang Ubuntu (đặt vào thư mục `~/vla_pipeline`):
+## 1. Danh sách file cần đẩy lên GitHub
 
-1. MÃ NGUỒN PIPELINE VÀ NODE RVIZ NATIVE:
-   ├── vla_rviz_native_node.py        <- Node ROS/MoveIt Native (Chạy trực tiếp trên RViz, KHÔNG DÙNG PyBullet)
-   ├── unified_vlm_reasoner.py        <- Bộ não suy luận trung tâm (VLM Qwen, KnowNo Conformal Prediction, 5-Step Freeze)
-   ├── benchmark_profiler.py          <- Module đo đạc thời gian profiler (T_VLM, T_motion, T_perc)
-   ├── graspnet_policy_adapter.py     <- Bộ giải pháp gắp GraspNet / Heuristic
-   ├── ycb_objects.py                 <- Quản lý thông tin hình học các vật thể
-   ├── requirements_pipeline_ubuntu.txt <- Danh sách thư viện Python cần cài đặt
-   └── HUONG_DAN_CHAY_PIPELINE_RVIZ.txt <- Tài liệu hướng dẫn này
+Tổng dung lượng chỉ **~45 MB** (tất cả file đều `< 100 MB`, đẩy thẳng lên GitHub không cần Git LFS).
 
-(HOÀN TOÀN KHÔNG CẦN copy các file mô phỏng pybullet hay cài pybullet trên Ubuntu!)
+```text
+ur3e-active-nbv-vlm/
+├── README.md                          # Đổi tên từ README_UBUNTU_MOVEIT.md
+├── .gitignore
+├── requirements_ubuntu.txt            # Danh sách thư viện Python
+├── core/                              # Lõi thuật toán (không phụ thuộc PyBullet)
+│   ├── unified_nbv_planner.py         # Base NBV Planner
+│   ├── unified_nbv_planner_v2.py      # Adaptive 4-Coarse + 3-Refinement NBV v2
+│   ├── voxel_grid_nbv.py              # 3D Voxel Grid + Raycasting
+│   ├── unified_vlm_reasoner.py        # Qwen2.5-VL + KnowNo + ECoT + 3D Scene Graph
+│   ├── tilted_6dof_grasp_planner.py   # 6-DoF Tilted Grasp + Yaw sweep + Camera Collision
+│   ├── graspnet_policy_adapter.py     # 6-DoF Antipodal Grasp Adapter
+│   ├── ycb_objects.py                 # Affordance grasp geometry
+│   └── benchmark_profiler.py          # Bộ đo latency (được unified_vlm_reasoner import)
+├── weights/
+│   └── yoloe-26s-seg.pt               # Trọng số YOLOE open-vocabulary (~30 MB)
+└── robot_description/
+    ├── ur3e_susgrip2f.urdf            # Tham chiếu offset tool0 -> susgrip & camera (-10.7 cm)
+    └── susgrip_2f_description/        # Package URDF + mesh STL của ngón kẹp SUSGrip (~13.7 MB)
+```
 
-====================================================================================================
-PHẦN 2: CÀI ĐẶT DEPENDENCIES TRÊN UBUNTU (MỘT LẦN DUY NHẤT)
-====================================================================================================
+> **KHÔNG đẩy lên GitHub:** `log(*.txt)`, `*.pdf`, `*.png`, `*.drawio`, `tinyvla_*.pt` (>280 MB), `yolov8*.pt`, `yoloe-v8*.pt`, `yoloe-11m*.pt`, `checkpoints/`, `runs/`, `segment-anything-2/`, `__pycache__/`, `VLA/`.
 
-Mở Terminal trên Ubuntu và chạy các lệnh sau:
+### Cách gom file & push lên GitHub từ Windows (PowerShell)
 
---- BƯỚC 2.1: CÀI CÁC GÓI ROS & MOVEIT ---
-sudo apt update
-sudo apt install -y python3-pip python3-dev git curl
-sudo apt install -y \
-    ros-noetic-rviz \
-    ros-noetic-moveit \
-    ros-noetic-moveit-commander \
-    ros-noetic-cv-bridge \
-    ros-noetic-visualization-msgs
+```powershell
+# 1. Tạo thư mục repo sạch trên Desktop
+$dst = "C:\Users\admin\Desktop\ur3e-active-nbv-vlm"
+$src = "C:\Users\admin\Desktop\robosuite"
+New-Item -ItemType Directory -Force -Path "$dst\core", "$dst\weights", "$dst\robot_description" | Out-Null
 
---- BƯỚC 2.2: CÀI CÁC THƯ VIỆN PYTHON (PIP) ---
-cd ~/vla_pipeline
-pip3 install -r requirements_pipeline_ubuntu.txt
+# 2. Copy các file lõi
+@(
+  "unified_nbv_planner.py",
+  "unified_nbv_planner_v2.py",
+  "voxel_grid_nbv.py",
+  "unified_vlm_reasoner.py",
+  "tilted_6dof_grasp_planner.py",
+  "graspnet_policy_adapter.py",
+  "ycb_objects.py",
+  "benchmark_profiler.py"
+) | ForEach-Object { Copy-Item "$src\$_" "$dst\core\" }
 
-# (Khuyến nghị nếu máy có GPU NVIDIA):
-pip3 install torch torchvision --index-url https://download.pytorch.org/whl/cu118
+Copy-Item "$src\yoloe-26s-seg.pt" "$dst\weights\"
+Copy-Item "$src\ur3e_susgrip2f.urdf" "$dst\robot_description\"
+Copy-Item "$src\susgrip_2f_description" "$dst\robot_description\susgrip_2f_description" -Recurse -Force
+Copy-Item "$src\README_UBUNTU_MOVEIT.md" "$dst\README.md"
 
---- BƯỚC 2.3: CÀI OLLAMA VÀ TẢI MODEL VLM QWEN2.5-VL ---
+# 3. Tạo .gitignore & push lên GitHub
+Set-Content "$dst\.gitignore" "__pycache__/`n*.pyc`nlog(*.txt)`n*.log`nbuild/`ninstall/`nlog/`n"
+cd $dst
+git init
+git add .
+git commit -m "Initial commit: UR3e Active NBV v2 + Conditional VLM + 6-DoF Tilted core"
+git branch -M main
+git remote add origin https://github.com/<USERNAME>/<REPO_NAME>.git
+git push -u origin main
+```
+
+---
+
+## 2. Cài đặt trên Ubuntu 22.04 (Fresh Start)
+
+### Bước 1: Cài ROS 2 Humble, UR3e Driver, MoveIt 2 & RealSense
+```bash
+# Thêm nguồn ROS 2 Humble (nếu máy chưa có ROS 2)
+sudo apt update && sudo apt install -y software-properties-common curl git
+sudo add-apt-repository universe -y
+sudo curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
+  -o /usr/share/keyrings/ros-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] \
+  http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
+  | sudo tee /etc/apt/sources.list.d/ros2.list > /dev/null
+
+# Cài ROS 2 + MoveIt 2 + UR3e + RealSense
+sudo apt update && sudo apt install -y \
+  ros-humble-desktop \
+  ros-humble-moveit \
+  ros-humble-ur-robot-driver \
+  ros-humble-ur-moveit-config \
+  ros-humble-ur-description \
+  ros-humble-realsense2-camera \
+  ros-humble-cv-bridge \
+  ros-humble-tf2-ros \
+  python3-colcon-common-extensions python3-pip
+
+echo "source /opt/ros/humble/setup.bash" >> ~/.bashrc
+source ~/.bashrc
+```
+
+### Bước 2: Clone repo & cài thư viện Python
+```bash
+mkdir -p ~/ur3e_nbv_ws/src
+cd ~/ur3e_nbv_ws/src
+git clone https://github.com/<USERNAME>/<REPO_NAME>.git ur3e_active_nbv
+
+# (Tuỳ chọn) Cài pymoveit2 để điều khiển MoveIt 2 dễ dàng từ Python
+git clone https://github.com/AndrejOrsula/pymoveit2.git
+
+# Cài thư viện Python cho YOLOE, 3D Voxel và xử lý ảnh
+pip3 install --upgrade pip
+pip3 install ultralytics opencv-python numpy scipy open3d
+```
+
+### Bước 3: Cài Ollama & tải mô hình VLM (`qwen2.5vl:7b`)
+```bash
 curl -fsSL https://ollama.com/install.sh | sh
-ollama run qwen2.5vl:7b
-# Khi model tải xong và hiện dấu nhắc >>> gõ: /bye để thoát ra.
-# Ollama sẽ tự động duy trì chạy nền tại cổng http://localhost:11434.
+ollama pull qwen2.5vl:7b
 
-====================================================================================================
-PHẦN 3: CẤU HÌNH GIAO DIỆN RVIZ ĐỂ HIỂN THỊ NATIVE PIPELINE
-====================================================================================================
+# Kiểm tra Ollama đang chạy tại http://127.0.0.1:11434
+curl http://127.0.0.1:11434/api/tags
+```
 
-1. Mở Terminal 1: Khởi động MoveIt và RViz (ở chế độ Fake Controller):
-   roslaunch ur3e_moveit_config demo.launch
-   (RViz sẽ mở lên với cánh tay UR3e 3D ở tư thế mặc định).
+### Bước 4: Build ROS 2 Workspace
+```bash
+cd ~/ur3e_nbv_ws
+colcon build --symlink-install
+echo "source ~/ur3e_nbv_ws/install/setup.bash" >> ~/.bashrc
+source ~/.bashrc
+```
 
-2. Cấu hình các Plugin hiển thị trên cửa sổ RViz:
-   - Trong mục "Displays" bên trái màn hình:
-     * Đã có sẵn `RobotModel` và `MotionPlanning` (hiển thị cánh tay robot và planning scene).
-   - Bấm nút "Add" (ở góc dưới bên trái) để thêm các hiển thị của Pipeline:
-     * Add -> `MarkerArray` -> Đổi tên thành: `Active NBV Viewpoints`
-       -> Đặt Topic: `/vla/rviz/nbv_viewpoints`
-     * Add -> `MarkerArray` -> Đổi tên thành: `ThinkGrasp Gripper`
-       -> Đặt Topic: `/vla/rviz/thinkgrasp_gripper`
-     * Add -> `Marker`      -> Đổi tên thành: `VLM Decision HUD`
-       -> Đặt Topic: `/vla/rviz/vlm_decision_hud`
-     * Add -> `Image`       -> Đổi tên thành: `Set-of-Mark Montage Feed`
-       -> Đặt Topic: `/vla/rviz/montage_feed`
+---
 
-3. Lưu cấu hình: File -> Save Config As -> `~/vla_pipeline/vla_rviz.rviz`.
+## 3. Chạy Mô phỏng RViz → Robot UR3e thật
 
-====================================================================================================
-PHẦN 4: CHẠY CHẾ ĐỘ 1: MÔ PHỎNG NATIVE TRÊN RVIZ (SIMULATION MODE)
-====================================================================================================
+### Chế độ A: Mô phỏng & kiểm thử quỹ đạo trên RViz (chưa cần robot thật)
+Mở 2 terminal:
 
-Trong chế độ này, node `vla_rviz_native_node.py` tự động spawn các vật thể vào RViz PlanningScene,
-điều khiển cánh tay UR3e trên RViz qua 4 góc Active NBV, gửi ảnh sang VLM và thực thi gắp!
+```bash
+# Terminal 1: Khởi chạy UR3e fake hardware
+ros2 launch ur_robot_driver ur_control.launch.py \
+  ur_type:=ur3e \
+  robot_ip:=yyy.yyy.yyy.yyy \
+  use_fake_hardware:=true \
+  launch_rviz:=false
+```
 
-1. Mở Terminal 1: Khởi động RViz
-   roslaunch ur3e_moveit_config demo.launch
+```bash
+# Terminal 2: Mở MoveIt 2 + giao diện 3D RViz
+ros2 launch ur_moveit_config ur_moveit.launch.py \
+  ur_type:=ur3e \
+  launch_rviz:=true
+```
 
-2. Mở Terminal 2: Chạy Node VLA Native (Kịch bản 2)
-   cd ~/vla_pipeline
-   python3 vla_rviz_native_node.py --mode sim --scenario 2
+### Chế độ B: Chuyển sang Robot UR3e thật *(không đổi code thuật toán)*
+Trên Teach Pendant UR3e, đảm bảo chương trình **External Control** đang chạy và IP máy Ubuntu khớp mạng LAN với UR3e (ví dụ UR3e `192.168.1.102`):
 
-* QUÁ TRÌNH DIỄN RA TRÊN MÀN HÌNH RVIZ:
-  1. Mặt bàn, khay phân loại, chiếc kéo (Target) và hộp bánh quy (Blocker) xuất hiện ngay trên RViz.
-  2. Cánh tay UR3e trên RViz tự động di chuyển lần lượt qua 4 góc nhìn Active NBV quanh chiếc kéo.
-  3. Bốn mũi tên xanh lơ xuất hiện trong không gian RViz đánh dấu các vị trí camera đã chụp.
-  4. Montage 6-Tile hiển thị trên cửa sổ Image của RViz.
-  5. VLM Ollama đưa ra quyết định: "Option B (Relocate Blocker) | Approved Yaw: 90 deg".
-  6. Má kẹp ThinkGrasp xuất hiện trên RViz (màu xanh lá) kiểm tra hành lang kẹp.
-  7. Cánh tay UR3e trên RViz thực thi dời hộp bánh sang bên hông, sau đó hạ kẹp gắp kéo vào khay!
+```bash
+# Terminal 1: Kết nối UR3e thật
+ros2 launch ur_robot_driver ur_control.launch.py \
+  ur_type:=ur3e \
+  robot_ip:=192.168.1.102 \
+  use_fake_hardware:=false \
+  launch_rviz:=false
 
-====================================================================================================
-PHẦN 5: CHẠY CHẾ ĐỘ 2: SONG SONG NGOÀI ĐỜI (REAL SENSOR / PARALLEL MODE)
-====================================================================================================
+# Terminal 2: Camera Eye-in-Hand RealSense (Depth căn chỉnh khớp RGB)
+ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true
 
-Trong chế độ này:
-  * Camera Intel RealSense thật quay các vật thể thật trên bàn ngoài đời.
-  * Pipeline nhận ảnh thật -> chạy YOLOE SoM -> gọi VLM Qwen2.5-VL -> tính ThinkGrasp.
-  * RViz hiển thị Digital Twin thời gian thực và chiếu kết quả xử lý lên màn hình 3D!
+# Terminal 3: Publish TF Hand-Eye Calibration (tool0 -> camera_link)
+ros2 run tf2_ros static_transform_publisher \
+  0.0 -0.107 0.045 0.0 0.0 0.0 tool0 camera_link
 
---- CÁC LỆNH CHẠY ---
+# Terminal 4: Mở MoveIt 2 + RViz
+ros2 launch ur_moveit_config ur_moveit.launch.py \
+  ur_type:=ur3e \
+  launch_rviz:=true
+```
 
-1. Cắm camera RealSense D435 vào cổng USB 3.0 máy Ubuntu.
+---
 
-2. Mở Terminal 1: Khởi động camera RealSense
-   roslaunch realsense2_camera rs_camera.launch align_depth:=true filters:=pointcloud
+## 4. Mapping giao diện khi viết Node cầu nối ROS 2
 
-3. Mở Terminal 2: Mở RViz
-   roslaunch ur3e_moveit_config demo.launch
+Toàn bộ não thuật toán trong `core/` giữ nguyên; node ROS 2 (`active_nbv_moveit_node.py`) chỉ cần nối 3 điểm:
 
-4. Mở Terminal 3: Chạy Node VLA ở chế độ Real Sensor
-   cd ~/vla_pipeline
-   python3 vla_rviz_native_node.py --mode real --scenario 2
+| Lớp | Input / Output trong `core/` | Kết nối ROS 2 + MoveIt 2 |
+|---|---|---|
+| **Perception** | `rgb_bgr`, `depth_m`, `T_base_cam` | Subscribe `/camera/color/image_raw`, `/camera/aligned_depth_to_color/image_raw` + `tf2_ros` (`base_link` → `camera_color_optical_frame`) |
+| **Motion (NBV & 6-DoF Grasp)** | Joint angles `OVERVIEW_JOINTS_DEG = [-31,-90,31,-49,-90,-121]°` & 6-DoF `Pose` | Gửi qua `pymoveit2` (`MoveIt2.move_to_configuration` / `move_to_pose` với `cartesian=True`) |
+| **Gripper SUSGrip** | Độ mở `u_open` / `u_close` + kiểm tra tiếp xúc 2 ngón | Gửi lệnh mở/đóng qua driver SUSGrip (Serial/Modbus/ROS 2 service) + đọc feedback dòng/vị trí cho `Tactile Recovery` |
 
-* KẾT QUẢ QUAN SÁT:
-  - Khi bạn đặt chiếc kéo và hộp bánh ngoài đời thật, camera chụp ảnh gửi vào pipeline.
-  - VLM nhận thức hiện trường thật, tính toán góc kẹp an toàn và hiển thị trực tiếp quyết định lên RViz!
-====================================================================================================
+---
+
+## 5. Checklist an toàn trước khi bấm chạy trên UR3e thật
+- [ ] **Hand-Eye Calibration:** Đo lại chính xác ma trận `tool0 -> camera_color_optical_frame` bằng `easy_handeye2` (sai số `< 3 mm`).
+- [ ] **Planning Scene:** Thêm hộp va chạm (`CollisionObject`) cho mặt bàn (`TABLE_Z`) và khung giá đỡ camera `-10.7 cm` trên `tool0` trong MoveIt 2.
+- [ ] **Giới hạn tốc độ:** Đặt `max_velocity_scaling_factor = 0.15` và `max_acceleration_scaling_factor = 0.15` trong các lượt chạy thử đầu tiên; luôn giữ sẵn nút E-Stop.
+- [ ] **Kiểm tra Ollama:** Xác nhận `ollama list` có `qwen2.5vl:7b` và GPU VRAM đủ trống trước khi khởi chạy node.
