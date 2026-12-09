@@ -1,198 +1,216 @@
-[README_UBUNTU_MOVEIT.md](https://github.com/user-attachments/files/36011776/README_UBUNTU_MOVEIT.md)
-# UR3e + SUSGrip Active NBV v2 + Conditional VLM + 6-DoF Tilted Manipulation (ROS 2 & MoveIt 2)
+[README_UBUNTU_MOVEIT.md](https://github.com/user-attachments/files/36082855/README_UBUNTU_MOVEIT.md)
+# Tích hợp Pipeline Active NBV v2 + Conditional VLM + Tilted 6-DoF vào `Mr-QB/uet_ur3` (ROS 2 Humble & MoveIt 2)
 
-Triển khai pipeline nhận thức chủ động đa góc nhìn (**Adaptive Two-Tier CAL-NBV v2**) kết hợp suy luận **Conditional VLM (Qwen2.5-VL 7B + KnowNo + ECoT)** và lập kế hoạch gắp nghiêng **6-DoF Tilted GraspNet** từ mô phỏng **RViz/MoveIt 2** lên robot **UR3e + SUSGrip** thực tế trên **Ubuntu 22.04 (Fresh Start)**.
+Hướng dẫn này giả định máy **Ubuntu 22.04 (ROS 2 Humble)** của bạn đã cài đặt và build xong toàn bộ workspace `~/ur3_ws` từ repo điều khiển tay máy thực tế **[Mr-QB/uet_ur3](https://github.com/Mr-QB/uet_ur3)** (bao gồm sẵn `Universal_Robots_ROS2_Driver`, `susgrip_2f`, `ur3_moveit_control` và `ur_simulation_gz`).
+
+Vì phần driver UR3e, ngón kẹp **SUSGrip 2F**, MoveIt 2, RViz và script hiệu chuẩn Eye-in-Hand đều đã có sẵn trong `uet_ur3`, bạn **không cần upload lại URDF/SUSGrip hay cài lại ROS 2** — chỉ cần thêm phần lõi nhận thức & suy luận (~30 MB) của chúng ta vào chung workspace `~/ur3_ws`.
 
 ---
 
-## 1. Danh sách file cần đẩy lên GitHub
+## 1. Chỉ cần đẩy đúng 7 file này lên GitHub (hoặc chép sang `~/ur3_ws`)
 
-Tổng dung lượng chỉ **~45 MB** (tất cả file đều `< 100 MB`, đẩy thẳng lên GitHub không cần Git LFS).
+Tổng dung lượng **~30 MB**, hoàn toàn không phụ thuộc `pybullet`:
 
 ```text
-ur3e-active-nbv-vlm/
-├── README.md                          # Đổi tên từ README_UBUNTU_MOVEIT.md
-├── .gitignore
-├── requirements_ubuntu.txt            # Danh sách thư viện Python
-├── core/                              # Lõi thuật toán (không phụ thuộc PyBullet)
+ur3_active_nbv/
+├── README.md                          # File hướng dẫn này
+├── assets/
+│   └── lerobot_3_contexts_blueprint.png  # Bản vẽ & ảnh 3D tham chiếu kịch bản thực tế ngoài đời
+├── core/
 │   ├── unified_nbv_planner.py         # Base NBV Planner
-│   ├── unified_nbv_planner_v2.py      # Adaptive 4-Coarse + 3-Refinement NBV v2
-│   ├── voxel_grid_nbv.py              # 3D Voxel Grid + Raycasting
-│   ├── unified_vlm_reasoner.py        # Qwen2.5-VL + KnowNo + ECoT + 3D Scene Graph
-│   ├── tilted_6dof_grasp_planner.py   # 6-DoF Tilted Grasp + Yaw sweep + Camera Collision
-│   ├── graspnet_policy_adapter.py     # 6-DoF Antipodal Grasp Adapter
-│   ├── ycb_objects.py                 # Affordance grasp geometry
-│   └── benchmark_profiler.py          # Bộ đo latency (được unified_vlm_reasoner import)
+│   ├── unified_nbv_planner_v2.py      # Adaptive Two-Tier CAL-NBV v2 (4 Coarse + 3 Refinement)
+│   ├── voxel_grid_nbv.py              # Bản đồ Voxel 3D + Raycasting + Shannon Entropy
+│   ├── unified_vlm_reasoner.py        # Qwen2.5-VL + KnowNo + ECoT + Freeze H=5
+│   ├── benchmark_profiler.py          # Bộ đo độ trễ (được unified_vlm_reasoner import)
+│   └── tilted_6dof_grasp_planner.py   # Quét 12 góc Yaw + Gắp nghiêng 6-DoF né Camera (-10.7 cm)
 ├── weights/
-│   └── yoloe-26s-seg.pt               # Trọng số YOLOE open-vocabulary (~30 MB)
-└── robot_description/
-    ├── ur3e_susgrip2f.urdf            # Tham chiếu offset tool0 -> susgrip & camera (-10.7 cm)
-    └── susgrip_2f_description/        # Package URDF + mesh STL của ngón kẹp SUSGrip (~13.7 MB)
-```
-
-> **KHÔNG đẩy lên GitHub:** `log(*.txt)`, `*.pdf`, `*.png`, `*.drawio`, `tinyvla_*.pt` (>280 MB), `yolov8*.pt`, `yoloe-v8*.pt`, `yoloe-11m*.pt`, `checkpoints/`, `runs/`, `segment-anything-2/`, `__pycache__/`, `VLA/`.
-
-### Cách gom file & push lên GitHub từ Windows (PowerShell)
-
-```powershell
-# 1. Tạo thư mục repo sạch trên Desktop
-$dst = "C:\Users\admin\Desktop\ur3e-active-nbv-vlm"
-$src = "C:\Users\admin\Desktop\robosuite"
-New-Item -ItemType Directory -Force -Path "$dst\core", "$dst\weights", "$dst\robot_description" | Out-Null
-
-# 2. Copy các file lõi
-@(
-  "unified_nbv_planner.py",
-  "unified_nbv_planner_v2.py",
-  "voxel_grid_nbv.py",
-  "unified_vlm_reasoner.py",
-  "tilted_6dof_grasp_planner.py",
-  "graspnet_policy_adapter.py",
-  "ycb_objects.py",
-  "benchmark_profiler.py"
-) | ForEach-Object { Copy-Item "$src\$_" "$dst\core\" }
-
-Copy-Item "$src\yoloe-26s-seg.pt" "$dst\weights\"
-Copy-Item "$src\ur3e_susgrip2f.urdf" "$dst\robot_description\"
-Copy-Item "$src\susgrip_2f_description" "$dst\robot_description\susgrip_2f_description" -Recurse -Force
-Copy-Item "$src\README_UBUNTU_MOVEIT.md" "$dst\README.md"
-
-# 3. Tạo .gitignore & push lên GitHub
-Set-Content "$dst\.gitignore" "__pycache__/`n*.pyc`nlog(*.txt)`n*.log`nbuild/`ninstall/`nlog/`n"
-cd $dst
-git init
-git add .
-git commit -m "Initial commit: UR3e Active NBV v2 + Conditional VLM + 6-DoF Tilted core"
-git branch -M main
-git remote add origin https://github.com/<USERNAME>/<REPO_NAME>.git
-git push -u origin main
+│   └── yoloe-26s-seg.pt               # Trọng số nhận diện YOLOE (~30 MB)
+└── scripts/
+    └── active_nbv_moveit_node.py      # Node cầu nối ROS 2 nối core/ vào MoveIt 2 & SUSGrip
 ```
 
 ---
 
-## 2. Cài đặt trên Ubuntu 22.04 (Fresh Start)
+## 2. Cài đặt bổ sung trên máy Ubuntu (sau khi đã xong `Mr-QB/uet_ur3`)
 
-### Bước 1: Cài ROS 2 Humble, UR3e Driver, MoveIt 2 & RealSense
+Chỉ cần cài thêm thư viện AI/Thị giác, `pymoveit2` và Ollama (`qwen2.5vl:7b`):
+
 ```bash
-# Thêm nguồn ROS 2 Humble (nếu máy chưa có ROS 2)
-sudo apt update && sudo apt install -y software-properties-common curl git
-sudo add-apt-repository universe -y
-sudo curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
-  -o /usr/share/keyrings/ros-archive-keyring.gpg
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] \
-  http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
-  | sudo tee /etc/apt/sources.list.d/ros2.list > /dev/null
+# 1. Đưa repo lõi của bạn vào chung workspace ~/ur3_ws/src của uet_ur3
+cd ~/ur3_ws/src
+git clone https://github.com/<USERNAME>/<REPO_NAME>.git ur3_active_nbv
 
-# Cài ROS 2 + MoveIt 2 + UR3e + RealSense
-sudo apt update && sudo apt install -y \
-  ros-humble-desktop \
-  ros-humble-moveit \
-  ros-humble-ur-robot-driver \
-  ros-humble-ur-moveit-config \
-  ros-humble-ur-description \
-  ros-humble-realsense2-camera \
-  ros-humble-cv-bridge \
-  ros-humble-tf2-ros \
-  python3-colcon-common-extensions python3-pip
-
-echo "source /opt/ros/humble/setup.bash" >> ~/.bashrc
-source ~/.bashrc
-```
-
-### Bước 2: Clone repo & cài thư viện Python
-```bash
-mkdir -p ~/ur3e_nbv_ws/src
-cd ~/ur3e_nbv_ws/src
-git clone https://github.com/<USERNAME>/<REPO_NAME>.git ur3e_active_nbv
-
-# (Tuỳ chọn) Cài pymoveit2 để điều khiển MoveIt 2 dễ dàng từ Python
+# (Khuyến nghị) Thêm pymoveit2 để gọi MoveIt 2 trực tiếp từ Python
 git clone https://github.com/AndrejOrsula/pymoveit2.git
 
-# Cài thư viện Python cho YOLOE, 3D Voxel và xử lý ảnh
+# 2. Cài thư viện Python cho YOLOE, 3D Voxel và xử lý ảnh
 pip3 install --upgrade pip
 pip3 install ultralytics opencv-python numpy scipy open3d
-```
 
-### Bước 3: Cài Ollama & tải mô hình VLM (`qwen2.5vl:7b`)
-```bash
+# 3. Cài thêm gói RealSense (nếu máy chưa có)
+sudo apt update && sudo apt install -y \
+  ros-humble-realsense2-camera \
+  ros-humble-cv-bridge
+
+# 4. Cài Ollama và tải Qwen2.5-VL 7B cho luồng suy luận VLM có điều kiện
 curl -fsSL https://ollama.com/install.sh | sh
 ollama pull qwen2.5vl:7b
 
-# Kiểm tra Ollama đang chạy tại http://127.0.0.1:11434
-curl http://127.0.0.1:11434/api/tags
-```
-
-### Bước 4: Build ROS 2 Workspace
-```bash
-cd ~/ur3e_nbv_ws
+# 5. Build lại workspace ~/ur3_ws
+cd ~/ur3_ws
 colcon build --symlink-install
-echo "source ~/ur3e_nbv_ws/install/setup.bash" >> ~/.bashrc
-source ~/.bashrc
+source ~/ur3_ws/install/setup.bash
 ```
 
 ---
 
-## 3. Chạy Mô phỏng RViz → Robot UR3e thật
+## 3. Bước chuẩn bị 1 lần duy nhất: Hiệu chuẩn Camera Eye-in-Hand
 
-### Chế độ A: Mô phỏng & kiểm thử quỹ đạo trên RViz (chưa cần robot thật)
-Mở 2 terminal:
+Khi gắn camera RealSense lên cổ tay UR3e thật, chạy đúng bộ script hiệu chuẩn có sẵn của `Mr-QB/uet_ur3` để lấy ma trận biến đổi chính xác $T_{\text{cam}}^{\text{tool0}}$ (sai số `< 3 mm`):
 
 ```bash
-# Terminal 1: Khởi chạy UR3e fake hardware
+# Terminal 1: Camera RealSense
+source ~/ur3_ws/install/setup.bash
+ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true initial_reset:=true
+
+# Terminal 2: Driver UR3e thật
+source ~/ur3_ws/install/setup.bash
+ros2 launch ur_robot_driver ur_control.launch.py ur_type:=ur3e robot_ip:=192.168.1.10 launch_rviz:=false
+
+# Terminal 3: Phát hiện ArUco Marker
+source ~/ur3_ws/install/setup.bash
+ros2 launch ur3_moveit_control eye_in_hand_calib.launch.py
+
+# Terminal 4: Chạy script thu mẫu & tính ma trận Hand-Eye
+source ~/ur3_ws/install/setup.bash
+python3 ~/ur3_ws/src/uet_ur3/ur3_moveit_control/scripts/realsense_calib_eye_in_hand.py
+```
+> Nhấn `Enter` để thu ít nhất 5 tư thế tay máy khác nhau → nhấn `c` + `Enter` để tính ma trận $T_{\text{cam}}^{\text{tool0}}$ → cập nhật ma trận này vào `static_transform_publisher` hoặc node cầu nối của bạn.
+
+---
+
+## 4. Quy trình chạy thực tế (Mô phỏng Gazebo/RViz → Tay máy UR3e thật)
+
+### Chế độ A: Chạy Mô phỏng trên Gazebo + MoveIt 2 + RViz (kiểm thử trước khi ra robot thật)
+
+Mở **3 Terminal**:
+
+```bash
+# Terminal 1: Khởi chạy mô phỏng vật lý Gazebo (từ uet_ur3)
+source ~/ur3_ws/install/setup.bash
+ros2 launch ur_simulation_gz ur_sim_control.launch.py ur_type:=ur3e
+```
+
+```bash
+# Terminal 2: Khởi chạy MoveIt 2 Server + RViz 2 (từ uet_ur3)
+source ~/ur3_ws/install/setup.bash
+ros2 launch ur3_moveit_control ur3_demo.launch.py ur_type:=ur3e use_sim_time:=true
+```
+
+```bash
+# Terminal 3: Khởi chạy pipeline Active NBV + Conditional VLM + Tilted 6-DoF
+source ~/ur3_ws/install/setup.bash
+python3 ~/ur3_ws/src/ur3_active_nbv/scripts/active_nbv_moveit_node.py --use-sim-time
+```
+
+---
+
+### Chế độ B: Chạy trên Tay máy UR3e + SUSGrip 2F + RealSense thật
+
+#### Kiểm tra bắt buộc trên Teach Pendant UR3e:
+1. Chuyển robot sang chế độ **Remote Control**.
+2. Mở chương trình chứa node **External Control** (đã trỏ đúng IP máy Ubuntu).
+3. Nhấn nút **Play** trên Teach Pendant.
+
+#### Mở 5 Terminal theo đúng thứ tự:
+
+```bash
+# Terminal 1: Driver phần cứng UR3e thật (đổi robot_ip nếu mạng LAN khác 192.168.1.10)
+source ~/ur3_ws/install/setup.bash
 ros2 launch ur_robot_driver ur_control.launch.py \
   ur_type:=ur3e \
-  robot_ip:=yyy.yyy.yyy.yyy \
-  use_fake_hardware:=true \
+  robot_ip:=192.168.1.10 \
   launch_rviz:=false
 ```
 
 ```bash
-# Terminal 2: Mở MoveIt 2 + giao diện 3D RViz
-ros2 launch ur_moveit_config ur_moveit.launch.py \
+# Terminal 2: MoveIt 2 Server + RViz 2 (tắt sim time)
+source ~/ur3_ws/install/setup.bash
+ros2 launch ur3_moveit_control ur3_demo.launch.py \
   ur_type:=ur3e \
-  launch_rviz:=true
+  use_sim_time:=false
 ```
-
-### Chế độ B: Chuyển sang Robot UR3e thật *(không đổi code thuật toán)*
-Trên Teach Pendant UR3e, đảm bảo chương trình **External Control** đang chạy và IP máy Ubuntu khớp mạng LAN với UR3e (ví dụ UR3e `192.168.1.102`):
 
 ```bash
-# Terminal 1: Kết nối UR3e thật
-ros2 launch ur_robot_driver ur_control.launch.py \
-  ur_type:=ur3e \
-  robot_ip:=192.168.1.102 \
-  use_fake_hardware:=false \
-  launch_rviz:=false
+# Terminal 3: Giao tiếp phần cứng tay kẹp SUSGrip 2F qua cổng USB-RS485
+sudo chmod 666 /dev/ttyUSB0
+source ~/ur3_ws/install/setup.bash
+ros2 run susgrip_2f_hardware hardware_interface \
+  --ros-args -p serial_port:=/dev/ttyUSB0 \
+  -r /susgrip/joint_states:=/joint_states
+```
 
-# Terminal 2: Camera Eye-in-Hand RealSense (Depth căn chỉnh khớp RGB)
-ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true
+```bash
+# Terminal 4: Camera Eye-in-Hand RealSense (căn chỉnh Depth khớp RGB)
+source ~/ur3_ws/install/setup.bash
+ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true initial_reset:=true
+```
 
-# Terminal 3: Publish TF Hand-Eye Calibration (tool0 -> camera_link)
-ros2 run tf2_ros static_transform_publisher \
-  0.0 -0.107 0.045 0.0 0.0 0.0 tool0 camera_link
-
-# Terminal 4: Mở MoveIt 2 + RViz
-ros2 launch ur_moveit_config ur_moveit.launch.py \
-  ur_type:=ur3e \
-  launch_rviz:=true
+```bash
+# Terminal 5: Chạy node pipeline Active NBV + Conditional VLM + Tilted 6-DoF
+source ~/ur3_ws/install/setup.bash
+python3 ~/ur3_ws/src/ur3_active_nbv/scripts/active_nbv_moveit_node.py
 ```
 
 ---
 
-## 4. Mapping giao diện khi viết Node cầu nối ROS 2
+## 5. Điểm nối giữa `core/` của chúng ta và các thành phần trong `Mr-QB/uet_ur3`
 
-Toàn bộ não thuật toán trong `core/` giữ nguyên; node ROS 2 (`active_nbv_moveit_node.py`) chỉ cần nối 3 điểm:
-
-| Lớp | Input / Output trong `core/` | Kết nối ROS 2 + MoveIt 2 |
-|---|---|---|
-| **Perception** | `rgb_bgr`, `depth_m`, `T_base_cam` | Subscribe `/camera/color/image_raw`, `/camera/aligned_depth_to_color/image_raw` + `tf2_ros` (`base_link` → `camera_color_optical_frame`) |
-| **Motion (NBV & 6-DoF Grasp)** | Joint angles `OVERVIEW_JOINTS_DEG = [-31,-90,31,-49,-90,-121]°` & 6-DoF `Pose` | Gửi qua `pymoveit2` (`MoveIt2.move_to_configuration` / `move_to_pose` với `cartesian=True`) |
-| **Gripper SUSGrip** | Độ mở `u_open` / `u_close` + kiểm tra tiếp xúc 2 ngón | Gửi lệnh mở/đóng qua driver SUSGrip (Serial/Modbus/ROS 2 service) + đọc feedback dòng/vị trí cho `Tactile Recovery` |
+| Thành phần trong `core/` | Kết nối trực tiếp vào `uet_ur3` (ROS 2 Humble) |
+|---|---|
+| **Cảm biến RGB-D & TF (`Overview` + `NBV`)** | Subscribe `/camera/color/image_raw` & `/camera/aligned_depth_to_color/image_raw` từ `realsense2_camera`; đọc TF `base_link → camera_color_optical_frame` qua `tf2_ros` (từ kết quả hiệu chuẩn ở Mục 3). |
+| **Di chuyển tay máy (4 Coarse + 3 Refinement + 6-DoF Tilted)** | Gửi tư thế khớp `OVERVIEW_JOINTS_DEG = [-31, -90, 31, -49, -90, -121]°` và quỹ đạo `PoseStamped` (Cartesian) tới **MoveIt 2 Server** đang chạy bởi `ur3_moveit_control/ur3_demo.launch.py`. |
+| **Điều khiển kẹp SUSGrip & Tactile Recovery** | Gửi lệnh độ mở `u_open / u_close` tới controller của `susgrip_2f_hardware` và đọc trạng thái ngón kẹp trên `/joint_states` (đã remap từ `/susgrip/joint_states`). |
+| **Conditional VLM (`unified_vlm_reasoner.py`)** | Gọi trực tiếp Ollama cục bộ tại `http://127.0.0.1:11434` (`qwen2.5vl:7b`), không phụ thuộc ROS 2. |
 
 ---
 
-## 5. Checklist an toàn trước khi bấm chạy trên UR3e thật
-- [ ] **Hand-Eye Calibration:** Đo lại chính xác ma trận `tool0 -> camera_color_optical_frame` bằng `easy_handeye2` (sai số `< 3 mm`).
-- [ ] **Planning Scene:** Thêm hộp va chạm (`CollisionObject`) cho mặt bàn (`TABLE_Z`) và khung giá đỡ camera `-10.7 cm` trên `tool0` trong MoveIt 2.
-- [ ] **Giới hạn tốc độ:** Đặt `max_velocity_scaling_factor = 0.15` và `max_acceleration_scaling_factor = 0.15` trong các lượt chạy thử đầu tiên; luôn giữ sẵn nút E-Stop.
-- [ ] **Kiểm tra Ollama:** Xác nhận `ollama list` có `qwen2.5vl:7b` và GPU VRAM đủ trống trước khi khởi chạy node.
+## 6. Checklist an toàn trước khi chạy trên UR3e thật
+- [ ] Đã kiểm tra `ros2 topic echo /joint_states --once` thấy đủ cả 6 khớp UR3e và khớp ngón kẹp SUSGrip.
+- [ ] Đã thêm hộp va chạm (`CollisionObject`) cho mặt bàn (`TABLE_Z`) và khối bọc camera cổ tay (`-10.7 cm` trên `tool0`) vào MoveIt Planning Scene.
+- [ ] Giới hạn `max_velocity_scaling_factor = 0.15` và `max_acceleration_scaling_factor = 0.15` trong các lượt thử đầu tiên; luôn cầm sẵn nút **E-Stop**.
+- [ ] Kiểm tra `curl http://127.0.0.1:11434/api/tags` xác nhận `qwen2.5vl:7b` sẵn sàng trước khi mở Terminal 5.
+
+---
+
+## 7. Kịch bản Thực nghiệm Ngoài đời thực (Real-World Tabletop Scenario)
+
+Kịch bản cuối cùng để trình diễn trực tiếp trên tay máy **UR3e + SUSGrip 2F + RealSense** ngoài đời thực được thiết kế theo cấu hình **Real-World LeRobot Setup** (trích từ `scenario_real_lerobot_env.py`), chỉ cần **5 món đồ phổ thông** nhưng kiểm chứng trọn vẹn cả 3 trụ cột: **Che khuất trực diện → Active NBV v2 tìm khe mở → Gắp nghiêng 6-DoF không làm đổ vật cản**.
+
+### Hình ảnh & Bản vẽ tham chiếu bố trí mặt bàn
+
+![Real-World LeRobot Setup Blueprint](assets/lerobot_3_contexts_blueprint.png)
+
+*(Khung trên bên phải là sơ đồ tọa độ mặt bàn thực tế; khung dưới bên trái là góc nhìn 3D PyBullet tương ứng; khung dưới bên phải là 3 góc tinh chỉnh `[VIEW A | VIEW B | VIEW C]` mà hệ thống sẽ tự động chụp.)*
+
+### Danh sách đồ vật cần chuẩn bị & Tọa độ đặt trên mặt bàn
+
+Hệ tọa độ gốc `(X = 0, Y = 0)` đặt tại **tâm đế `base_link` của UR3e** (`+X` hướng thẳng ra trước mặt robot, `+Y` sang trái robot, `-Y` sang phải robot):
+
+| STT | Đồ vật cần chuẩn bị ngoài đời | Kích thước khuyến nghị | Tọa độ `(X, Y)` từ `base_link` | Vai trò trong kịch bản |
+|---:|---|---|---|---|
+| 1 | **Hộp bơ / Hộp phô mai / Hộp thuốc nhỏ** *(màu vàng/nổi bật — `butter`)* | Dài `9–10 cm`, rộng **`4–5 cm`** *(nhỏ hơn độ mở SUSGrip `8,5 cm`)*, cao `3–4 cm`, nặng `100–200 g` | **`(39 cm, 0 cm)`** | **Vật mục tiêu (Target)** cần gắp đặt lên đĩa. |
+| 2 | **Hộp sữa tươi giấy** *(loại 500ml hoặc 1L — `milk`)* | Rộng `6–7 cm`, cao **`14–18 cm`** *(nên có nước/cát nhẹ bên trong để đứng vững)* | **`(31 cm, 0 cm)`** | **Tường chắn chính diện:** Che khuất hoàn toàn hộp bơ từ góc nhìn Overview. |
+| 3 | **Lon nước ngọt / Lon đồ hộp** *(`can`)* | Đường kính `~6,5 cm`, cao `11–12 cm` | **`(39 cm, +9,5 cm)`** *(sườn trái)* | **Vật cản sườn trái:** Chắn hành lang tiếp cận bên trái (`1 Blocker`). |
+| 4 | **Chai nước / Chai sốt** *(`bottle`)* | Đường kính `~6–7 cm`, cao `18–20 cm` | **`(44 cm, -14 cm)`** *(sườn phải lùi xa)* | **Vật cản sườn phải:** Đặt lùi xa để chừa khe hở `VIEW A` (`0 Blocker`) cho NBV v2 tìm ra. |
+| 5 | **Đĩa sứ trắng / Khay đích** *(`plate`)* | Đường kính `18–20 cm`, thành thấp | **`(22 cm, -32 cm)`** *(góc phải gần robot)* | **Vị trí đích** thả hộp bơ sau khi gắp. |
+| 6 | **Vùng đệm trống (`Staging Area`)** | Diện tích trống `20 × 20 cm` | **`(22 cm, +25..+35 cm)`** *(góc trái)* | Chỗ đặt tạm vật cản nếu VLM quyết định dời `milk` hoặc `can`. |
+
+### Chuẩn bị mặt bàn thực tế trong 5 phút
+1. **Dán băng dính giấy làm lưới tọa độ:** Dùng thước đo từ tâm đế UR3e ra `X = 31 cm`, `39 cm`, `44 cm` và sang hai bên `Y = +9,5 cm`, `-14 cm`, `-32 cm`; đánh dấu 5 vị trí bằng dấu `+` nhỏ để dễ lặp lại nhiều lượt thử nghiệm.
+2. **Kiểm tra ma sát & ánh sáng:** Đảm bảo mặt bàn không bị chói đèn phản quang trực tiếp (tránh nhiễu Depth của RealSense D435) và hộp bơ có bề mặt cứng, không quá trơn để 2 má kẹp SUSGrip ôm chắc.
+3. **Kỳ vọng khi chạy thành công:**
+   - **Overview Scan:** Camera bị hộp sữa `milk` chắn phía trước, không thấy hoặc chỉ thấy mép hộp bơ.
+   - **Active NBV v2:** Robot nâng tay lên trần an toàn `z_safe` (cao hơn đỉnh chai/hộp sữa), quét 4 góc thô + 3 góc tinh chỉnh → phát hiện hành lang mở **`VIEW A`** phía sườn phải (`0 Blocker`).
+   - **Thực thi 6-DoF Tilted:** Tay máy hạ nghiêng qua khe hở sườn phải (giữ cụm camera `-10,7 cm` tránh xa hộp sữa & lon), gắp gọn hộp bơ đặt lên đĩa trắng mà **không làm xê dịch (> 1,5 cm) hộp sữa, lon hay chai nước**.
+
